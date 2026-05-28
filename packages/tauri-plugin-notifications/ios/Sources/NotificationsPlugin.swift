@@ -60,7 +60,7 @@ struct WatchNotificationResult: Encodable {
 
 class NotificationsPlugin: Plugin, UNUserNotificationCenterDelegate {
     private var registrationInvoke: Invoke?
-    private var notificationChannels: [Channel] = []
+    private var notificationChannel: Channel?
     private var originalDelegate: UIApplicationDelegate?
     private var pendingColdStartEvent: NotificationEvent?
     
@@ -341,20 +341,15 @@ class NotificationsPlugin: Plugin, UNUserNotificationCenterDelegate {
     // Add method to watch for notifications
     @objc public func watchNotifications(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(WatchNotificationsArgs.self)
-        notificationChannels.append(args.channel)
+        notificationChannel = args.channel
         // Drain buffered cold-start event
         if let pending = pendingColdStartEvent {
             pendingColdStartEvent = nil
-            let channel = args.channel
             // channel.send calls sendChannelData which evaluates JS in WKWebView —
             // that must happen on the main thread; ipcDispatchQueue is a background
             // thread, so dispatch explicitly.
             DispatchQueue.main.async {
-                do {
-                    try channel.send(pending)
-                } catch {
-                    Logger.error("NotificationsPlugin: cold-start channel.send failed: \(error)")
-                }
+                self.sendOrBufferNotificationEvent(pending)
             }
         }
         invoke.resolve(WatchNotificationResult(success: true))
@@ -362,12 +357,21 @@ class NotificationsPlugin: Plugin, UNUserNotificationCenterDelegate {
 
     // Helper method to emit events
     private func emitNotificationEvent(_ event: NotificationEvent) {
-        if notificationChannels.isEmpty {
+        sendOrBufferNotificationEvent(event)
+    }
+
+    private func sendOrBufferNotificationEvent(_ event: NotificationEvent) {
+        guard let channel = notificationChannel else {
             pendingColdStartEvent = event  // buffer for replay on cold start
-        } else {
-            notificationChannels.forEach { channel in
-                try? channel.send(event)
-            }
+            return
+        }
+
+        do {
+            try channel.send(event)
+        } catch {
+            Logger.error("NotificationsPlugin: notification channel send failed: \(error)")
+            notificationChannel = nil
+            pendingColdStartEvent = event
         }
     }
 }
